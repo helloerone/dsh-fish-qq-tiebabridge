@@ -120,123 +120,130 @@ patched.listenPort = tmpPort
 patched.enabled = false // 测试期间不连 OneBot
 writeFileSync(cfgPath, JSON.stringify(patched, null, 2), 'utf8')
 
-const mod = await import('../src/index.js')
-const ctx = { get: () => undefined, effect: () => {}, logger: { info() {}, warn() {}, error() {} } }
-mod.apply(ctx)
-await new Promise((r) => setTimeout(r, 2500))
+// ⚠ 主体包在 try 里：中途抛异常（import 失败、fetch 失败没兜住）也必须还原配置。
+//   之前还原那行在文件末尾，一次异常就让用户的插件永远停在 enabled=false。
+try {
 
-const BASE = `http://127.0.0.1:${tmpPort}/dsh-fish-qq`
+  const mod = await import('../src/index.js')
+  const ctx = { get: () => undefined, effect: () => {}, logger: { info() {}, warn() {}, error() {} } }
+  mod.apply(ctx)
+  await new Promise((r) => setTimeout(r, 2500))
 
-const ROUTES = [
-  ['GET', '/health'],
-  ['GET', '/state'],
-  ['GET', '/selfcheck'],
-  ['GET', '/config'],
-  ['GET', '/extensions'],
-]
+  const BASE = `http://127.0.0.1:${tmpPort}/dsh-fish-qq`
 
-for (const [method, path] of ROUTES) {
-  try {
-    const r = await fetch(BASE + path, {
-      method,
-      headers: { 'content-type': 'application/json' },
-      cache: 'no-store',
-    })
-    const text = await r.text()
-    let json = null
-    try { json = JSON.parse(text) } catch { /* 非 JSON */ }
-    t(`${method} ${path} 返回 JSON`, r.ok && json !== null && typeof json === 'object',
-      `status=${r.status} body=${text.slice(0, 120)}`)
-  } catch (e) {
-    t(`${method} ${path} 可达`, false, e?.message ?? e)
+  const ROUTES = [
+    ['GET', '/health'],
+    ['GET', '/state'],
+    ['GET', '/selfcheck'],
+    ['GET', '/config'],
+    ['GET', '/extensions'],
+  ]
+
+  for (const [method, path] of ROUTES) {
+    try {
+      const r = await fetch(BASE + path, {
+        method,
+        headers: { 'content-type': 'application/json' },
+        cache: 'no-store',
+      })
+      const text = await r.text()
+      let json = null
+      try { json = JSON.parse(text) } catch { /* 非 JSON */ }
+      t(`${method} ${path} 返回 JSON`, r.ok && json !== null && typeof json === 'object',
+        `status=${r.status} body=${text.slice(0, 120)}`)
+    } catch (e) {
+      t(`${method} ${path} 可达`, false, e?.message ?? e)
+    }
   }
+
+  // ===== /state 里的模块信息（UI 那张卡的数据源）=====
+
+  try {
+    const r = await fetch(BASE + '/state', { headers: { 'content-type': 'application/json' }, cache: 'no-store' })
+    const st = JSON.parse(await r.text())
+    const tb = st?.modules?.['tieba-materials']
+
+    t('/state 里有 modules 段', Boolean(st?.modules), 'modules=' + JSON.stringify(st?.modules))
+    t('modules 里有 tieba-materials', Boolean(tb), 'modules=' + JSON.stringify(Object.keys(st?.modules ?? {})))
+    t('模块有标题与一句话介绍', Boolean(tb?.title && tb?.oneLine), `${tb?.title} / ${tb?.oneLine}`)
+    t('模块说清「做什么」与「不做什么」',
+      Array.isArray(tb?.what) && tb.what.length > 0 && Array.isArray(tb?.notWhat) && tb.notWhat.length > 0)
+    t('模块带连接诊断（available/reason）',
+      typeof tb?.diag?.available === 'boolean' && 'reason' in (tb?.diag ?? {}),
+      'diag=' + JSON.stringify(tb?.diag))
+    t('诊断里有 MCP 路径（能看出接的是哪个）', Boolean(tb?.diag?.mcpPath), 'mcpPath=' + tb?.diag?.mcpPath)
+    t('模块带模板（UI 要显示当前生效的文案）',
+      typeof tb?.templates?.intro === 'string' && typeof tb?.templates?.digest === 'string',
+      'templates=' + JSON.stringify(Object.keys(tb?.templates ?? {})))
+    t('模块带主动刷的参数（UI 要能改）',
+      'autoBrowse' in (tb ?? {}) && 'browsePerDay' in (tb ?? {}) && 'browsePerRound' in (tb ?? {}),
+      JSON.stringify({ autoBrowse: tb?.autoBrowse, browsePerDay: tb?.browsePerDay, browsePerRound: tb?.browsePerRound }))
+    t('模块带来源显示名（递给她时怎么称呼）', typeof tb?.sourceLabel === 'string', 'sourceLabel=' + tb?.sourceLabel)
+  } catch (e) {
+    t('/state 能读出模块信息', false, e?.message ?? e)
+  }
+
+  // ===== /extensions 里有「自己翻贴吧」=====
+
+  try {
+    const r = await fetch(BASE + '/extensions', { headers: { 'content-type': 'application/json' }, cache: 'no-store' })
+    const ex = JSON.parse(await r.text())
+    const tieba = (ex?.extensions ?? []).find((x) => x.id === 'tieba')
+    t('扩展列表里有「自己翻贴吧」', Boolean(tieba), 'ids=' + JSON.stringify((ex?.extensions ?? []).map((x) => x.id)))
+    t('它的工具名是 tieba_look', (tieba?.tools ?? []).includes('tieba_look'), 'tools=' + JSON.stringify(tieba?.tools))
+    t('它标了是本插件自己提供的（探测走另一条路）', tieba?.selfProvided === true)
+    t('宿主名册里认得这个工具名（registered 不为空或 sure=false）',
+      (tieba?.registered ?? []).includes('tieba_look') || ex?.knownTools?.sure === false,
+      'registered=' + JSON.stringify(tieba?.registered) + ' unregistered=' + JSON.stringify(tieba?.unregistered))
+  } catch (e) {
+    t('/extensions 能读出扩展列表', false, e?.message ?? e)
+  }
+
+  // 浏览器 Origin 必须被挡
+  try {
+    const r = await fetch(BASE + '/state', { headers: { origin: 'http://evil.example' } })
+    t('浏览器 Origin 被挡（403）', r.status === 403, `status=${r.status}`)
+  } catch (e) {
+    t('浏览器 Origin 被挡（403）', false, e?.message ?? e)
+  }
+
+  console.log('\\n=== 一键连接（UI + 后端）===')
+
+  t('UI 里有「一键连接」卡片', /一键连接/.test(src))
+  t('UI 里有连接按钮', /runConnect/.test(src))
+  t('UI 显示每一步的成败', /connectSteps/.test(src))
+  t('UI 显示补救说明', /s\.fix/.test(src))
+  t('UI 显示改了什么', /connectResult\?\.changed/.test(src))
+  t('UI 说明了只改自己的东西', /只改/.test(src))
+  t('UI 说明了不替你装插件', /不替你装插件/.test(src))
+
+  // 动态：/connect 路由
+  try {
+    const r = await fetch(BASE + '/connect', { headers: { 'content-type': 'application/json' }, cache: 'no-store' })
+    const j = JSON.parse(await r.text())
+    t('/connect 能读出检查清单', Array.isArray(j?.steps) && j.steps.length > 0,
+      'steps=' + JSON.stringify(j?.steps?.map((s) => s.id)))
+    t('每一步都有形状', (j?.steps ?? []).every((s) => s.id && typeof s.ok === 'boolean' && typeof s.detail === 'string'))
+    t('报出消息通道归谁', Boolean(j?.channel), 'channel=' + JSON.stringify(j?.channel))
+  } catch (e) {
+    t('/connect 能读出检查清单', false, e?.message ?? e)
+  }
+
+  // 动态：/state 里带 connect 段
+  try {
+    const r = await fetch(BASE + '/state', { headers: { 'content-type': 'application/json' }, cache: 'no-store' })
+    const j = JSON.parse(await r.text())
+    t('/state 带 connect 段', Boolean(j?.connect), 'connect=' + JSON.stringify(j?.connect?.steps?.map((s) => s.id)))
+  } catch (e) {
+    t('/state 带 connect 段', false, e?.message ?? e)
+  }
+
+  console.log('\n' + '='.repeat(60))
+  console.log(`通过 ${passed} · 失败 ${failed}`)
+
+  // 还原配置（测试改了磁盘上的 listenPort / enabled）
+} finally {
+  // 还原配置（测试改了磁盘上的 listenPort / enabled）
+  writeFileSync(cfgPath, original, 'utf8')
+  process.exit(failed ? 1 : 0)
 }
-
-// ===== /state 里的模块信息（UI 那张卡的数据源）=====
-
-try {
-  const r = await fetch(BASE + '/state', { headers: { 'content-type': 'application/json' }, cache: 'no-store' })
-  const st = JSON.parse(await r.text())
-  const tb = st?.modules?.['tieba-materials']
-
-  t('/state 里有 modules 段', Boolean(st?.modules), 'modules=' + JSON.stringify(st?.modules))
-  t('modules 里有 tieba-materials', Boolean(tb), 'modules=' + JSON.stringify(Object.keys(st?.modules ?? {})))
-  t('模块有标题与一句话介绍', Boolean(tb?.title && tb?.oneLine), `${tb?.title} / ${tb?.oneLine}`)
-  t('模块说清「做什么」与「不做什么」',
-    Array.isArray(tb?.what) && tb.what.length > 0 && Array.isArray(tb?.notWhat) && tb.notWhat.length > 0)
-  t('模块带连接诊断（available/reason）',
-    typeof tb?.diag?.available === 'boolean' && 'reason' in (tb?.diag ?? {}),
-    'diag=' + JSON.stringify(tb?.diag))
-  t('诊断里有 MCP 路径（能看出接的是哪个）', Boolean(tb?.diag?.mcpPath), 'mcpPath=' + tb?.diag?.mcpPath)
-  t('模块带模板（UI 要显示当前生效的文案）',
-    typeof tb?.templates?.intro === 'string' && typeof tb?.templates?.digest === 'string',
-    'templates=' + JSON.stringify(Object.keys(tb?.templates ?? {})))
-  t('模块带主动刷的参数（UI 要能改）',
-    'autoBrowse' in (tb ?? {}) && 'browsePerDay' in (tb ?? {}) && 'browsePerRound' in (tb ?? {}),
-    JSON.stringify({ autoBrowse: tb?.autoBrowse, browsePerDay: tb?.browsePerDay, browsePerRound: tb?.browsePerRound }))
-  t('模块带来源显示名（递给她时怎么称呼）', typeof tb?.sourceLabel === 'string', 'sourceLabel=' + tb?.sourceLabel)
-} catch (e) {
-  t('/state 能读出模块信息', false, e?.message ?? e)
-}
-
-// ===== /extensions 里有「自己翻贴吧」=====
-
-try {
-  const r = await fetch(BASE + '/extensions', { headers: { 'content-type': 'application/json' }, cache: 'no-store' })
-  const ex = JSON.parse(await r.text())
-  const tieba = (ex?.extensions ?? []).find((x) => x.id === 'tieba')
-  t('扩展列表里有「自己翻贴吧」', Boolean(tieba), 'ids=' + JSON.stringify((ex?.extensions ?? []).map((x) => x.id)))
-  t('它的工具名是 tieba_look', (tieba?.tools ?? []).includes('tieba_look'), 'tools=' + JSON.stringify(tieba?.tools))
-  t('它标了是本插件自己提供的（探测走另一条路）', tieba?.selfProvided === true)
-  t('宿主名册里认得这个工具名（registered 不为空或 sure=false）',
-    (tieba?.registered ?? []).includes('tieba_look') || ex?.knownTools?.sure === false,
-    'registered=' + JSON.stringify(tieba?.registered) + ' unregistered=' + JSON.stringify(tieba?.unregistered))
-} catch (e) {
-  t('/extensions 能读出扩展列表', false, e?.message ?? e)
-}
-
-// 浏览器 Origin 必须被挡
-try {
-  const r = await fetch(BASE + '/state', { headers: { origin: 'http://evil.example' } })
-  t('浏览器 Origin 被挡（403）', r.status === 403, `status=${r.status}`)
-} catch (e) {
-  t('浏览器 Origin 被挡（403）', false, e?.message ?? e)
-}
-
-console.log('\\n=== 一键连接（UI + 后端）===')
-
-t('UI 里有「一键连接」卡片', /一键连接/.test(src))
-t('UI 里有连接按钮', /runConnect/.test(src))
-t('UI 显示每一步的成败', /connectSteps/.test(src))
-t('UI 显示补救说明', /s\.fix/.test(src))
-t('UI 显示改了什么', /connectResult\?\.changed/.test(src))
-t('UI 说明了只改自己的东西', /只改/.test(src))
-t('UI 说明了不替你装插件', /不替你装插件/.test(src))
-
-// 动态：/connect 路由
-try {
-  const r = await fetch(BASE + '/connect', { headers: { 'content-type': 'application/json' }, cache: 'no-store' })
-  const j = JSON.parse(await r.text())
-  t('/connect 能读出检查清单', Array.isArray(j?.steps) && j.steps.length > 0,
-    'steps=' + JSON.stringify(j?.steps?.map((s) => s.id)))
-  t('每一步都有形状', (j?.steps ?? []).every((s) => s.id && typeof s.ok === 'boolean' && typeof s.detail === 'string'))
-  t('报出消息通道归谁', Boolean(j?.channel), 'channel=' + JSON.stringify(j?.channel))
-} catch (e) {
-  t('/connect 能读出检查清单', false, e?.message ?? e)
-}
-
-// 动态：/state 里带 connect 段
-try {
-  const r = await fetch(BASE + '/state', { headers: { 'content-type': 'application/json' }, cache: 'no-store' })
-  const j = JSON.parse(await r.text())
-  t('/state 带 connect 段', Boolean(j?.connect), 'connect=' + JSON.stringify(j?.connect?.steps?.map((s) => s.id)))
-} catch (e) {
-  t('/state 带 connect 段', false, e?.message ?? e)
-}
-
-console.log('\n' + '='.repeat(60))
-console.log(`通过 ${passed} · 失败 ${failed}`)
-
-// 还原配置（测试改了磁盘上的 listenPort / enabled）
-writeFileSync(cfgPath, original, 'utf8')
-process.exit(failed ? 1 : 0)
