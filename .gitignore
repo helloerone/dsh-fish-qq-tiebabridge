@@ -1,0 +1,29 @@
+# 依赖与构建产物
+node_modules/
+*.tgz
+
+# 本机现场：配置、日志、媒体、备份
+logs/
+media/
+*.log
+*.tmp
+*.tmp-*
+
+# 本机路径与凭据（绝不进仓库）
+*.local.json
+.env
+.env.*
+.npmrc
+credentials.json
+
+# 编辑器与系统
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# 测试临时产物
+tmp/
+.tmp/
+coverage/
+*.log.1

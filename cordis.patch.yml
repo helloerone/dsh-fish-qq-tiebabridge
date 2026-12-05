@@ -1,0 +1,13 @@
+# dsh-fish-qq-tiebabridge —— 把 QQ 与贴吧接进大肥鱼
+#
+# 安装（二选一）：
+#   1) npm：dsh plugin --profile <profile> add dsh-fish-qq-tiebabridge
+#   2) 本地源码：dsh plugin --profile <profile> add "link:<这个目录>"
+#
+# 真正的配置在 DSH 家目录的 fish-qq-bridge-config.json 里，
+# 这里只放一个默认值，保证第一次装也能起来（默认关着）。
+- insert:
+    - id: dsh-fish-qq-tiebabridge
+      name: 'dsh-fish-qq-tiebabridge'
+      config:
+        enabled: false

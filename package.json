@@ -1,0 +1,73 @@
+{
+  "name": "dsh-fish-qq-tiebabridge",
+  "version": "0.7.0",
+  "description": "把 QQ（OneBot v11）与贴吧接进 @ssamurias/dsh-fish：走 fish 的 /say 水路保留按 QQ 号认人的全部能力（群房、speakerId、owner 判定），并让她能自己去贴吧翻帖子、读原话。带设置面板、自检与一键连接。",
+  "license": "MIT",
+  "author": "helloerone (https://github.com/helloerone)",
+  "type": "module",
+  "main": "src/index.js",
+  "exports": {
+    ".": "./src/index.js",
+    "./client": "./client.js",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "src",
+    "client.js",
+    "cordis.patch.yml",
+    "README.md",
+    "README.zh-CN.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "dsh": ">=0.2.0-rc.1 <0.3.0-0",
+    "node": ">=22"
+  },
+  "scripts": {
+    "test": "node tests/run.mjs",
+    "test:unit": "node tests/unit.mjs",
+    "test:media": "node tests/media.test.mjs",
+    "test:smoke": "node tests/smoke.mjs",
+    "live": "node scripts/live.mjs",
+    "dryrun": "node scripts/dryrun.mjs",
+    "groups": "node scripts/list-groups.mjs"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-settings"
+      ]
+    }
+  },
+  "keywords": [
+    "deepseek-harness",
+    "dsh-plugin",
+    "dsh-fish",
+    "qq",
+    "onebot",
+    "napcat",
+    "snowluma",
+    "tieba",
+    "baidu",
+    "bridge",
+    "mochi-fish",
+    "ai-companion"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/helloerone/dsh-fish-qq-tiebabridge.git"
+  },
+  "homepage": "https://github.com/helloerone/dsh-fish-qq-tiebabridge#readme",
+  "bugs": {
+    "url": "https://github.com/helloerone/dsh-fish-qq-tiebabridge/issues"
+  },
+  "publishConfig": {
+    "access": "public",
+    "registry": "https://registry.npmjs.org/"
+  }
+}
