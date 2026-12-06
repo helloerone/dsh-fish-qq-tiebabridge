@@ -1,33 +1,34 @@
 #!/usr/bin/env node
 /**
- * publish.mjs —— 一键发到 npm
+ * publish.mjs —— 发包到 npm（手动版，走 npm stage）
  *
- * ## 为什么有这个脚本
+ * ## 为什么用 `npm stage publish` 而不是 `npm publish`
  *
- * 本机**没有**独立 node/npm（只有 DSH 自带的 node 与 pnpm）。
- * 所以「发包」这件事对用户来说是四五个记不住的命令；
- * 这个脚本把它收成一条。
+ * npm 从 2026-08 起收紧了：
+ *   - bypass-2FA 的 token 不能直接 `npm publish`（2027-01 全面禁）
+ *   - 新账号不再发 TOTP 的 6 位码了
+ *
+ * `npm stage publish` 正是为这种情况设计的：*deferring proof-of-presence (2FA)
+ * to a later point in time* —— **先把包递上去，2FA 验证延后**，
+ * 而且验证可以在浏览器里点一下（Passkey / 验证器 / GitHub 登录），不用手输 6 位码。
+ *
+ * v0.7.0 就是这么发上去的（2026-12-06 实测）。
  *
  * ## 认证
  *
- * ⚠ **脚本不碰 token**。它只读 npm/pnpm 自己的配置（`~/.npmrc`），
- *   那是 pnpm 发布时的标准位置。token 从哪来、怎么写的，是用户的事。
- *
- *   没登录时会明确报「没登录」，并给出两条路：
- *     A. `pnpm login --registry https://registry.npmjs.org/`
- *     B. 把 token 写进 `~/.npmrc`：
- *        //registry.npmjs.org/:_authToken=npm_xxxxxxxx
+ * ⚠ **脚本不碰 token**。登录态从 npm 自己的配置读（`npm login --auth-type=web`）。
+ * 没登录会明确报出来，并给出怎么登录。
  *
  * ## 用法
  *
  * ```bash
  * node scripts/publish.mjs            # 干跑：只检查，不真发
- * node scripts/publish.mjs --yes      # 真发
- * node scripts/publish.mjs --tag beta # 带标签
+ * node scripts/publish.mjs --yes      # 真发（暂存 + 打印批准链接）
+ * node scripts/publish.mjs --approve <stage-id>   # 批准暂存的版本
  * ```
  */
 
-import { existsSync, readFileSync } from 'node:fs'
+import { readFileSync, existsSync } from 'node:fs'
 import { spawnSync } from 'node:child_process'
 import { join, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -38,32 +39,37 @@ const pkg = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8'))
 
 const args = process.argv.slice(2)
 const DRY = !args.includes('--yes')
+const approveIdx = args.indexOf('--approve')
+const STAGE_ID = approveIdx >= 0 ? args[approveIdx + 1] : null
 const tagIdx = args.indexOf('--tag')
 const TAG = tagIdx >= 0 ? args[tagIdx + 1] : null
 
-/** 找可用的 pnpm：优先宿主自带的，其次 PATH 上的。 */
-function findPnpm() {
-  const candidates = []
-  const home = process.env.DSH_HOME || join(homedir(), '.dsh')
-  candidates.push(join(home, 'dsh-runtimes', 'dsh-primary-runtime', 'dependencies', 'pnpm', 'bin', 'pnpm.cjs'))
-  candidates.push(join(home, 'dsh-runtimes', 'dsh-primary-runtime', 'dependencies', 'pnpm', 'bin', 'pnpm.mjs'))
+/** 找 npm：优先 PATH 上的真 npm，其次宿主自带的 pnpm。 */
+function findNpm() {
+  const candidates = [
+    { cmd: 'npm', args: [], label: 'npm (PATH)' },
+    { cmd: 'npm.cmd', args: [], label: 'npm.cmd (PATH)' },
+  ]
   for (const c of candidates) {
-    if (existsSync(c)) return { cmd: process.execPath, args: [c], label: c }
+    const r = spawnSync(c.cmd, ['--version'], { encoding: 'utf8', shell: true })
+    if (r.status === 0) return { ...c, version: (r.stdout || '').trim() }
   }
-  // 退回 PATH 上的 pnpm / npm
-  for (const name of ['pnpm', 'npm']) {
-    const r = spawnSync(name, ['--version'], { encoding: 'utf8', shell: process.platform === 'win32' })
-    if (r.status === 0) return { cmd: name, args: [], label: `${name} (PATH)` }
+  // 退回宿主自带的 pnpm（纯 JS，能用宿主 node 跑）
+  const home = process.env.DSH_HOME || join(homedir(), '.dsh')
+  const nodeExe = join(home, 'dsh-runtimes', 'dsh-primary-runtime', 'dependencies', 'node', 'bin', 'node.exe')
+  const pnpmCjs = join(home, 'dsh-runtimes', 'dsh-primary-runtime', 'dependencies', 'pnpm', 'bin', 'pnpm.cjs')
+  if (existsSync(nodeExe) && existsSync(pnpmCjs)) {
+    return { cmd: nodeExe, args: [pnpmCjs], label: 'pnpm (宿主自带)', version: '?' }
   }
   return null
 }
 
-/** 跑一条命令并把输出透传。 */
-function run(tool, cmdArgs, extraEnv) {
+/** 跑一条 npm 命令，把输出透传。 */
+function run(tool, cmdArgs) {
   const r = spawnSync(tool.cmd, [...tool.args, ...cmdArgs], {
     stdio: 'inherit',
     cwd: ROOT,
-    env: { ...process.env, ...(extraEnv || {}) },
+    shell: tool.cmd.endsWith('.cmd') || tool.cmd === 'npm',
   })
   return r.status ?? 1
 }
@@ -74,120 +80,124 @@ console.log(`发布到 ${pkg.publishConfig?.registry || 'https://registry.npmjs.
 if (TAG) console.log(`标签   ${TAG}`)
 console.log('')
 
-const tool = findPnpm()
+const tool = findNpm()
 if (!tool) {
-  console.error('✗ 找不到 pnpm 或 npm。')
-  console.error('  宿主自带 pnpm：~/.dsh/dsh-runtimes/dsh-primary-runtime/dependencies/pnpm/bin/pnpm.cjs')
-  console.error('  或者装一个独立的 Node.js（自带 npm）。')
+  console.error('✗ 找不到 npm。装一个 Node.js：https://nodejs.org/')
   process.exit(1)
 }
-console.log(`发布工具 ${tool.label}`)
+console.log(`发布工具 ${tool.label}${tool.version !== '?' ? ` (v${tool.version})` : ''}`)
 console.log('')
 
-// ---- 1. 认证 ----
-//
-// ⚠ 三条路，按「token 要不要落盘」排：
-//   A. `NPM_TOKEN` 环境变量 —— **推荐**：token 只活在这一条命令里，不落盘
-//   B. `~/.npmrc`（或 profile 的 `.npmrc`）—— token 落盘，但只在这台机器上
-//   C. `pnpm login` 交互式 —— 需要真 TTY，Electron-as-node 拿不到
-//
-// 环境变量名的坑：npm/pnpm 认的是 `npm_config_<key>` 形式，
-// 而 key 里带 `/` 和 `:`（`//registry.npmjs.org/:_authToken`）——
-// 在 PowerShell 里要用带花括号的写法才不会被解析错。
-const tokenFromEnv = process.env.NPM_TOKEN || process.env.NODE_AUTH_TOKEN || ''
-
-const env = { ...process.env }
-if (tokenFromEnv) {
-  // npm 认这两个（顺序有讲究：先 _authToken，再 legacy 的 _auth）
-  env['npm_config_//registry.npmjs.org/:_authToken'] = tokenFromEnv
-  env.NODE_AUTH_TOKEN = tokenFromEnv
-}
-
+// ---- 1. 登录 ----
 console.log('→ 检查登录状态…')
-const who = spawnSync(tool.cmd, [...tool.args, 'whoami'], { encoding: 'utf8', cwd: ROOT, env })
+const who = spawnSync(tool.cmd, [...tool.args, 'whoami'], {
+  encoding: 'utf8', cwd: ROOT, shell: tool.cmd.endsWith('.cmd') || tool.cmd === 'npm',
+})
 if (who.status !== 0) {
   console.error('')
-  console.error('✗ 没登录 npm。发布需要登录，三条路任选：')
+  console.error('✗ 没登录 npm。用浏览器登录（不要手输密码）：')
+  console.error('     npm login --auth-type=web --registry https://registry.npmjs.org/')
   console.error('')
-  console.error('  A. 环境变量（推荐，token 不落盘）—— 在插件目录里跑：')
-  console.error('     $env:NPM_TOKEN = "npm_你的token"')
-  console.error('     node scripts/publish.mjs --yes')
-  console.error('')
-  console.error('  B. 写进 ~/.npmrc（一行，只在这台机器上）：')
-  console.error('     //registry.npmjs.org/:_authToken=npm_xxxxxxxx')
-  console.error('')
-  console.error('  C. 交互式登录（需要真 TTY，Electron-as-node 拿不到）：')
-  console.error(`     ${pathOf(tool)} login --registry https://registry.npmjs.org/`)
-  console.error('')
-  console.error('  （这个脚本不碰 token —— 那是你的凭据，你自己给。）')
+  console.error('  （这个脚本不碰 token —— 那是你的凭据，你自己登录。）')
   process.exit(1)
 }
 console.log(`  已登录：${(who.stdout || '').trim()}`)
 
-// ---- 2. 包名是否被占 ----
-console.log('')
-console.log('→ 检查包名是否可发布…')
-const view = spawnSync(tool.cmd, [...tool.args, 'view', pkg.name, 'version'], { encoding: 'utf8', cwd: ROOT, env })
-if (view.status === 0 && (view.stdout || '').trim()) {
-  console.error(`✗ npm 上已经有 ${pkg.name}（当前版本 ${view.stdout.trim()}）。`)
-  console.error('  同一个包名不能重复发布。要么改版本号，要么换包名。')
+// ---- 2. npm 版本（stage 要 12+）----
+const ver = spawnSync(tool.cmd, [...tool.args, '--version'], {
+  encoding: 'utf8', cwd: ROOT, shell: tool.cmd.endsWith('.cmd') || tool.cmd === 'npm',
+})
+const verNum = parseInt((ver.stdout || '0').trim(), 10) || 0
+if (verNum && verNum < 12) {
+  console.error('')
+  console.error(`✗ npm 版本太老（${verNum}）。`)
+  console.error('  `npm stage publish`（绕开 6 位码的关键）要 npm 12+：')
+  console.error('     npm install -g npm@12')
   process.exit(1)
 }
-console.log('  包名可用')
 
-// ---- 3. 打包自检 ----
+// ---- 3. 批准暂存的版本 ----
+if (STAGE_ID) {
+  console.log('')
+  console.log(`→ 批准暂存的版本 ${STAGE_ID}…`)
+  console.log('  （它会打印一个 https://www.npmjs.com/auth/cli/... 链接 —— 点它，在浏览器里认证）')
+  console.log('')
+  const code = run(tool, ['stage', 'approve', STAGE_ID])
+  if (code !== 0) {
+    console.error('')
+    console.error('✗ 批准失败。如果它要 6 位码而你没有：')
+    console.error('   去看 npm stage list 的状态，或重新 stage publish 一次。')
+    process.exit(code)
+  }
+  console.log('')
+  console.log('✓ 批完了。核一下：npm view ' + pkg.name + ' version')
+  process.exit(0)
+}
+
+// ---- 4. 打包自检 ----
 console.log('')
 console.log('→ 打包内容自检…')
-const pack = spawnSync(tool.cmd, [...tool.args, 'pack', '--dry-run'], { encoding: 'utf8', cwd: ROOT, env })
+const pack = spawnSync(tool.cmd, [...tool.args, 'pack', '--dry-run'], {
+  encoding: 'utf8', cwd: ROOT, shell: tool.cmd.endsWith('.cmd') || tool.cmd === 'npm',
+})
 if (pack.status !== 0) {
   console.error('✗ 打包失败')
   process.exit(1)
 }
-const files = (pack.stdout || '').split(/\r?\n/).filter((l) => /^\S+\.(js|mjs|json|md|yml)$/.test(l.trim()))
-const bad = files.filter((f) => /^(scripts|tests|docs)\//.test(f.trim()))
+
+// npm 的输出是 `npm notice 12.3kB README.md` 这种（大小和文件名同一行）。
+// 只认「Tarball Contents」之后、「Tarball Details」之前的部分 —— 那才是文件清单。
+// ⚠ npm 的 notice 输出走 **stderr**（stdout 只有 tarball 文件名那一句）。
+//   早期版本走 stdout，npm 12 改了 —— 别只读 stdout。
+const out = `${pack.stdout || ''}\n${pack.stderr || ''}`
+const seg = out.split('Tarball Contents')[1]?.split('Tarball Details')[0] || ''
+const files = seg.split(/\r?\n/)
+  .map((l) => l.replace(/^npm notice\s*/, '').trim())
+  .map((l) => l.replace(/^\S+\s+/, ''))          // 去掉前面的 "1.1kB" 大小
+  .filter((l) => /\.(js|mjs|json|md|yml)$/.test(l))
+const bad = files.filter((f) => /^(scripts|tests|docs)\//.test(f))
 if (bad.length) {
   console.error('✗ 包里混进了不该进的文件：')
-  for (const b of bad) console.error('   ' + b.trim())
+  for (const b of bad) console.error('   ' + b)
+  process.exit(1)
+}
+if (!files.length) {
+  console.error('✗ 解析不出文件清单（npm 的输出格式可能变了）—— 手动核一下：')
+  console.error('   npm pack --dry-run')
   process.exit(1)
 }
 console.log(`  ${files.length} 个文件，都是该进的`)
 
-// ---- 4. 发 ----
+// ---- 5. 干跑就到此为止 ----
 if (DRY) {
   console.log('')
   console.log('✓ 检查通过。上面是干跑，没有真发。')
   console.log('  真发：node scripts/publish.mjs --yes')
+  console.log('')
+  console.log('  真发会走两步：')
+  console.log('    1. npm stage publish --access public   （暂存，不需要 6 位码）')
+  console.log('    2. npm stage approve <stage-id>        （会打印浏览器链接，点它认证）')
   process.exit(0)
 }
 
+// ---- 6. 暂存（真发）----
 console.log('')
-console.log('→ 发布…')
-const pubArgs = ['publish', '--access', 'public']
-if (TAG) pubArgs.push('--tag', TAG)
-const code = run(tool, pubArgs, env)
+console.log('→ 暂存并发布…')
+const stageArgs = ['stage', 'publish', '--access', 'public']
+if (TAG) stageArgs.push('--tag', TAG)
+const code = run(tool, stageArgs)
 if (code !== 0) {
   console.error('')
-  console.error('✗ 发布失败。常见原因：')
+  console.error('✗ 暂存失败。常见原因：')
   console.error('   - 版本号重复了（npm 不允许重发同一个版本）→ 改 package.json 的 version 再来')
-  console.error('   - token 权限不够（要 Read and write）')
-  console.error('   - 包名被占了')
+  console.error('   - 名字被占了')
+  console.error('   - npm 版本 < 12 → npm install -g npm@12')
   process.exit(code)
 }
 
 console.log('')
-console.log('✓ 发上去了。')
-console.log(`  ${pkg.name}@${pkg.version}`)
-console.log(`  npm 页面：https://www.npmjs.com/package/${pkg.name}`)
+console.log('下一步：批准它。上面那行会有一个 stage id，比如 5b67055a-…')
+console.log('  跑：node scripts/publish.mjs --approve <stage-id>')
+console.log('  它会打印一个浏览器链接 —— 点它，在浏览器里用 Passkey/验证器认证。')
 console.log('')
-console.log('下一步：')
-console.log('  1. 去 https://www.npmjs.com/settings/access-tokens 确认 token 有 Read and write')
-console.log('  2. 等 npm 索引刷新（通常几分钟，最久半小时）')
-console.log('  3. 在 DSH 市场里搜 "dsh-fish" 应该能搜到这个插件')
-console.log('  4. 给作者开一个 Issue，请他在 README 里挂我们的链接：')
-console.log('     https://github.com/mochi-fish/dsh-fish/issues')
-console.log('     （作者在 docs/插件约定.md §7 写了流程：给仓库地址 + 一句话说明）')
-
-function pathOf(tool) {
-  if (tool.args.length) return `${process.execPath} ${tool.args[0]}`
-  return tool.cmd
-}
+console.log('  核暂存状态：npm stage list')
