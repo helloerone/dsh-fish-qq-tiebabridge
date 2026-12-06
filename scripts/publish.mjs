@@ -59,11 +59,11 @@ function findPnpm() {
 }
 
 /** 跑一条命令并把输出透传。 */
-function run(tool, cmdArgs) {
+function run(tool, cmdArgs, extraEnv) {
   const r = spawnSync(tool.cmd, [...tool.args, ...cmdArgs], {
     stdio: 'inherit',
     cwd: ROOT,
-    env: { ...process.env, NODE_AUTH_TOKEN: process.env.NODE_AUTH_TOKEN || undefined },
+    env: { ...process.env, ...(extraEnv || {}) },
   })
   return r.status ?? 1
 }
@@ -85,19 +85,41 @@ console.log(`发布工具 ${tool.label}`)
 console.log('')
 
 // ---- 1. 认证 ----
+//
+// ⚠ 三条路，按「token 要不要落盘」排：
+//   A. `NPM_TOKEN` 环境变量 —— **推荐**：token 只活在这一条命令里，不落盘
+//   B. `~/.npmrc`（或 profile 的 `.npmrc`）—— token 落盘，但只在这台机器上
+//   C. `pnpm login` 交互式 —— 需要真 TTY，Electron-as-node 拿不到
+//
+// 环境变量名的坑：npm/pnpm 认的是 `npm_config_<key>` 形式，
+// 而 key 里带 `/` 和 `:`（`//registry.npmjs.org/:_authToken`）——
+// 在 PowerShell 里要用带花括号的写法才不会被解析错。
+const tokenFromEnv = process.env.NPM_TOKEN || process.env.NODE_AUTH_TOKEN || ''
+
+const env = { ...process.env }
+if (tokenFromEnv) {
+  // npm 认这两个（顺序有讲究：先 _authToken，再 legacy 的 _auth）
+  env['npm_config_//registry.npmjs.org/:_authToken'] = tokenFromEnv
+  env.NODE_AUTH_TOKEN = tokenFromEnv
+}
+
 console.log('→ 检查登录状态…')
-const who = spawnSync(tool.cmd, [...tool.args, 'whoami'], { encoding: 'utf8', cwd: ROOT, shell: false })
+const who = spawnSync(tool.cmd, [...tool.args, 'whoami'], { encoding: 'utf8', cwd: ROOT, env })
 if (who.status !== 0) {
   console.error('')
-  console.error('✗ 没登录 npm。发布需要登录，两条路任选：')
+  console.error('✗ 没登录 npm。发布需要登录，三条路任选：')
   console.error('')
-  console.error('  A. 交互式登录（推荐，token 不落盘）：')
-  console.error(`     ${pathOf(tool)} login --registry https://registry.npmjs.org/`)
+  console.error('  A. 环境变量（推荐，token 不落盘）—— 在插件目录里跑：')
+  console.error('     $env:NPM_TOKEN = "npm_你的token"')
+  console.error('     node scripts/publish.mjs --yes')
   console.error('')
-  console.error('  B. 把 token 写进 ~/.npmrc：')
+  console.error('  B. 写进 ~/.npmrc（一行，只在这台机器上）：')
   console.error('     //registry.npmjs.org/:_authToken=npm_xxxxxxxx')
   console.error('')
-  console.error('  （这个脚本不碰 token —— 那是你的凭据，你自己放。）')
+  console.error('  C. 交互式登录（需要真 TTY，Electron-as-node 拿不到）：')
+  console.error(`     ${pathOf(tool)} login --registry https://registry.npmjs.org/`)
+  console.error('')
+  console.error('  （这个脚本不碰 token —— 那是你的凭据，你自己给。）')
   process.exit(1)
 }
 console.log(`  已登录：${(who.stdout || '').trim()}`)
@@ -105,7 +127,7 @@ console.log(`  已登录：${(who.stdout || '').trim()}`)
 // ---- 2. 包名是否被占 ----
 console.log('')
 console.log('→ 检查包名是否可发布…')
-const view = spawnSync(tool.cmd, [...tool.args, 'view', pkg.name, 'version'], { encoding: 'utf8', cwd: ROOT })
+const view = spawnSync(tool.cmd, [...tool.args, 'view', pkg.name, 'version'], { encoding: 'utf8', cwd: ROOT, env })
 if (view.status === 0 && (view.stdout || '').trim()) {
   console.error(`✗ npm 上已经有 ${pkg.name}（当前版本 ${view.stdout.trim()}）。`)
   console.error('  同一个包名不能重复发布。要么改版本号，要么换包名。')
@@ -116,7 +138,7 @@ console.log('  包名可用')
 // ---- 3. 打包自检 ----
 console.log('')
 console.log('→ 打包内容自检…')
-const pack = spawnSync(tool.cmd, [...tool.args, 'pack', '--dry-run'], { encoding: 'utf8', cwd: ROOT })
+const pack = spawnSync(tool.cmd, [...tool.args, 'pack', '--dry-run'], { encoding: 'utf8', cwd: ROOT, env })
 if (pack.status !== 0) {
   console.error('✗ 打包失败')
   process.exit(1)
@@ -142,7 +164,7 @@ console.log('')
 console.log('→ 发布…')
 const pubArgs = ['publish', '--access', 'public']
 if (TAG) pubArgs.push('--tag', TAG)
-const code = run(tool, pubArgs)
+const code = run(tool, pubArgs, env)
 if (code !== 0) {
   console.error('')
   console.error('✗ 发布失败。常见原因：')
