@@ -13,6 +13,9 @@ import { fileURLToPath } from 'node:url'
 import { dirname, join } from 'node:path'
 
 const here = dirname(fileURLToPath(import.meta.url))
+// ⚠ `contract.test.mjs` 用的是 Node 内置的 `node:test`，不是这个迷你 runner。
+//   它不在下面这个列表里 —— 跑它得用 `node --test tests/contract.test.mjs`
+//   （见 package.json 的 test:contract 脚本）。
 const files = ['syntax.mjs', 'unit.mjs', 'media.test.mjs', 'extend.test.mjs', 'fishallow.test.mjs', 'buffer.test.mjs', 'outbound.test.mjs', 'voice.test.mjs', 'module.test.mjs', 'connect.test.mjs', 'ui.test.mjs', 'smoke.mjs']
 
 let bad = 0

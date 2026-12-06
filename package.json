@@ -24,7 +24,8 @@
     "node": ">=22"
   },
   "scripts": {
-    "test": "node tests/run.mjs",
+    "test": "node tests/run.mjs && node --test tests/contract.test.mjs",
+    "test:contract": "node --test tests/contract.test.mjs",
     "test:unit": "node tests/unit.mjs",
     "test:media": "node tests/media.test.mjs",
     "test:smoke": "node tests/smoke.mjs",
